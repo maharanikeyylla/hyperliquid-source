@@ -298,9 +298,11 @@ def decode(image, va):
     cur = Cursor(image, va)
     rex = 0
     lock = False
+    opsize = False
     while True:
         b = cur.take(1)
         if b in (0x66, 0x2e):
+            opsize = opsize or b == 0x66
             continue
         if b == 0xf0:
             lock = True
@@ -424,6 +426,11 @@ def decode(image, va):
             rel = cur.stake(4)
             cc = b2 & 15
             return mk('j' + CONDS[cc], lambda nxt: jump_fn(cc, nxt + rel))
+        if b2 == 0xdd:
+            if not opsize or lock:
+                raise EmuError('paddusw without 66 prefix at %#x' % va)
+            _, reg, rm = read_modrm(cur, rex)
+            return mk('paddusw', lambda nxt: paddusw_fn(reg, rm, operand(rm, nxt)))
         if b2 in (0x10, 0x11):
             _, reg, rm = read_modrm(cur, rex)
             if rm[0] != 'm':
@@ -560,6 +567,18 @@ def movups_fn(opc, reg, opnd):
             cpu.x[reg] = cpu.mem.u(a, 16)
         else:
             cpu.mem.put(a, cpu.x[reg], 16)
+    return f
+
+
+def paddusw_fn(reg, rm, opnd):
+    ea = opnd[2]
+
+    def f(cpu):
+        src = cpu.x[rm[1]] if rm[0] == 'r' else cpu.mem.u(ea(cpu), 16)
+        dst, add = cpu.x[reg], src
+        cpu.x[reg] = sum(min(0xFFFF, ((dst >> at) & 0xFFFF) +
+                             ((add >> at) & 0xFFFF)) << at
+                         for at in range(0, 128, 16))
     return f
 
 
