@@ -430,6 +430,14 @@ def decode(read, va):
             fence = {0xE8: "lfence", 0xF0: "mfence", 0xF8: "sfence"}[window[pos]]
             pos += 1
             return finish(fence)
+        if two == 0x71 and opsize:
+            reg, rm = modrm(True)
+            if reg & 7 not in (2, 4, 6):
+                raise EvidenceError("unsupported vector shift at %#x" % va)
+            if rm[0] != "x":
+                raise EvidenceError("vector shift memory operand at %#x" % va)
+            value = immediate(1) & 0xFF
+            return finish({2: "psrlw", 4: "psraw", 6: "psllw"}[reg & 7], rm, ("i", value), 16)
         if two in (0x10, 0x11) and repne:
             reg, rm = modrm(True)
             if two == 0x10:
@@ -664,6 +672,8 @@ class Machine:
             self.memory.write(self.address(operand), width, value)
 
     def condition(self, code):
+        if code in (10, 11) and self.pf is None:
+            raise Halt("parity flag read after an instruction that leaves PF undefined")
         result = {
             0: self.of, 1: self.cf, 2: self.zf, 3: self.cf or self.zf, 4: self.sf,
             5: self.pf, 6: self.sf != self.of, 7: self.zf or self.sf != self.of,
@@ -979,6 +989,7 @@ class Machine:
         right = right - (1 << bits) if right >> (bits - 1) & 1 else right
         product = left * right
         self.cf = self.of = not -(1 << (bits - 1)) <= product < (1 << (bits - 1))
+        self.pf = None  # PF is undefined after IMUL; a following jp/jnp must not read a stale value
         return product & MASK[width]
 
     def step_vector(self, row, op):
@@ -1108,6 +1119,16 @@ class Machine:
         elif op == "movmskpd":
             value = self.xmm[row.b[1]]
             self.put(row.a, 4, int(bool(value >> 63 & 1)) | int(bool(value >> 127 & 1)) << 1)
+        elif op in ("psllw", "psrlw", "psraw"):
+            value, lanes = self.xmm[row.a[1]], 0
+            for shift in range(0, 128, 16):
+                lane = (value >> shift) & 0xFFFF
+                if op == "psraw":
+                    lane = ((lane - (1 << 16) if lane & 0x8000 else lane) >> row.b[1]) & 0xFFFF
+                else:
+                    lane = 0 if row.b[1] > 15 else (lane << row.b[1] & 0xFFFF if op == "psllw" else lane >> row.b[1])
+                lanes |= lane << shift
+            self.xmm[row.a[1]] = lanes
         else:
             raise Halt("unmodelled operation %s at %#x" % (op, row.va))
 

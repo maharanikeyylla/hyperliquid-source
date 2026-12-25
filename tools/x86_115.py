@@ -480,6 +480,12 @@ def decode(read, va):
             if rm[0] == "x":
                 rm = ("r", rm[1])
             return finish("pinsrw", ("x", reg), rm, 16, target=value)
+        if two == 0xC5 and opsize:
+            reg, rm = modrm(True)
+            value = immediate(1) & 7
+            if rm[0] != "x":
+                raise EvidenceError("pextrw memory operand at %#x" % va)
+            return finish("pextrw", ("r", reg), rm, 4, target=value)
         if two == 0xC2 and opsize:
             reg, rm = modrm(True)
             value = immediate(1) & 0xFF
@@ -896,10 +902,11 @@ class Machine:
     def set_logic(self, result, width):
         self.cf = self.of = False
         self.zf = result & MASK[width] == 0
-        self.unsupported_flags.difference_update(("cf", "of", "zf", "sf"))
-        # Parity and auxiliary carry are defined by x86 but not
-        # implemented here; consumers (JP, LAHF, PUSHF) refuse them.
-        self.unsupported_flags.update(("pf", "af"))
+        self.unsupported_flags.difference_update(("cf", "of", "zf", "sf", "pf"))
+        # Auxiliary carry is defined by x86 but not implemented
+        # here; consumers (LAHF, PUSHF) refuse it.
+        self.unsupported_flags.update(("af",))
+        self.pf = bin(result & 0xFF).count("1") % 2 == 0  # PF: even parity of low byte
         self.sf = bool(result & SIGN[width])
 
     def add_sub(self, left, right, carry, width, subtract):
@@ -913,8 +920,9 @@ class Machine:
             result = total & mask
             self.cf = total > mask
             self.of = bool(~(left ^ right) & (left ^ result) & SIGN[width])
-        self.unsupported_flags.difference_update(("cf", "of", "zf", "sf"))
-        self.unsupported_flags.update(("pf", "af"))
+        self.unsupported_flags.difference_update(("cf", "of", "zf", "sf", "pf"))
+        self.unsupported_flags.update(("af",))
+        self.pf = bin(result & 0xFF).count("1") % 2 == 0  # PF: even parity of low byte
         self.zf = result == 0
         self.sf = bool(result & SIGN[width])
         return result
@@ -1590,6 +1598,8 @@ class Machine:
         elif op == "pinsrw":
             shift = 16 * (row.target & 7)
             self.xmm[row.a[1]] = self.xmm[row.a[1]] & ~(0xFFFF << shift) | self.get(row.b, 2) << shift
+        elif op == "pextrw":
+            self.put(row.a, 4, (self.xmm[row.b[1]] >> (16 * (row.target & 7))) & 0xFFFF)
         elif op == "punpcklbw":
             left, right = self.xmm[row.a[1]].to_bytes(16, "little"), self.vector(row.b).to_bytes(16, "little")
             self.xmm[row.a[1]] = int.from_bytes(bytes(byte for pair in zip(left[:8], right[:8]) for byte in pair), "little")
