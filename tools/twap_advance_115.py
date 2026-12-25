@@ -739,8 +739,14 @@ class Machine:
         elif op == "pop":
             if width == 2:
                 value = self.memory.read(self.regs[RSP], 2)
-                self.regs[RSP] += 2
-                self.put(row.a, 2, value)
+                if row.a == ("r", RSP):
+                    # POP SP: the popped value wins; bits 63..16 come from the
+                    # pre-pop RSP, not the incremented one (whose carry out of
+                    # bit 15 would corrupt them when SP is 0xFFFE/0xFFFF).
+                    self.regs[RSP] = (self.regs[RSP] & ~MASK[2]) | value
+                else:
+                    self.regs[RSP] += 2
+                    self.put(row.a, 2, value)
             else:
                 self.regs[row.a[1]] = self.pop()
         elif op in ("add", "adc", "sub", "sbb", "cmp"):

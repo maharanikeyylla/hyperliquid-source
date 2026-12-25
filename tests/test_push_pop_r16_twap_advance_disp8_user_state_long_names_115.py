@@ -51,6 +51,20 @@ class PushPopR16Tests(unittest.TestCase):
         # A 16-bit pop preserves bits 63..16 of the destination.
         self.assertEqual(machine.regs[1], 0x1111111111115678)
 
+    def test_66_pop_sp_near_ffff_keeps_pre_pop_upper_bits(self):
+        machine = twap_advance_115.Machine.__new__(twap_advance_115.Machine)
+        machine.regs = [0] * 16
+        machine.memory = twap_advance_115.Memory(None)
+        # SP = 0xFFFE: incrementing before the write would carry into
+        # bit 16 and corrupt bits 63..16; the popped value must win with
+        # the upper bits taken from the pre-pop RSP.
+        machine.regs[twap_advance_115.RSP] = twap_advance_115.STACK_TOP - 2
+        machine.memory.write(twap_advance_115.STACK_TOP - 2, 2, 0xBEEF)
+        machine.step(decode([0x66, 0x5C]))  # pop sp
+        self.assertEqual(
+            machine.regs[twap_advance_115.RSP],
+            ((twap_advance_115.STACK_TOP - 2) & ~0xFFFF) | 0xBEEF)
+
 
 def build_window(value_disp8=0x10, flen_push=1):
     start, end = user_state_long_names_115.POSITION_WINDOW
