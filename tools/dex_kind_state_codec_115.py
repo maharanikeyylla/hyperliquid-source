@@ -289,6 +289,12 @@ def decode(image, va):
     elif two and op in (0x0f10, 0x0f11) and not opsize16:
         reg, rm, _ = modrm()
         kw.update(op='movups_load' if op == 0x0f10 else 'movups_store', reg=reg, rm=rm, size=16)
+    elif two and op == 0x0fe8 and opsize16:
+        # PSUBSB xmm, xmm/m128 (66 0F E8): 66h is mandatory, so the
+        # unprefixed MMX form stays refused; F2/F3 are never consumed
+        # as prefixes here and fall through to the Reject below.
+        reg, rm, _ = modrm()
+        kw.update(op='psubsb', reg=reg, rm=rm, size=16)
     elif not two and op in (0x74, 0x75, 0x72, 0x73, 0x76, 0x77, 0xeb):
         rel = sx(imm(1), 8)
         kw.update(op={0x74: 'je', 0x75: 'jne', 0x72: 'jb', 0x73: 'jae', 0x76: 'jbe', 0x77: 'ja', 0xeb: 'jmp'}[op])
@@ -470,6 +476,22 @@ class Machine:
                 if ins.rm[0] != 'mem':
                     raise Reject('register movups store at 0x%x' % pc)
                 self.store(self.ea(ins.rm), self.xmm[ins.reg], 16)
+            elif op == 'psubsb':
+                # Saturating signed subtract per byte lane, no borrow
+                # between lanes, flags untouched; a legacy-SSE m128
+                # source must be 16-byte aligned.
+                if ins.rm[0] == 'mem' and self.ea(ins.rm) % 16:
+                    raise Reject('unaligned 16-byte operand at 0x%x' % pc)
+                src = self.xmm[ins.rm[1]] if ins.rm[0] == 'reg' else self.load(self.ea(ins.rm), 16)
+                dst = self.xmm[ins.reg]
+                out = bytearray()
+                for i in range(16):
+                    a = (dst >> (8 * i)) & 0xff
+                    b = (src >> (8 * i)) & 0xff
+                    a -= 256 if a >= 128 else 0
+                    b -= 256 if b >= 128 else 0
+                    out.append(min(127, max(-128, a - b)) & 0xff)
+                self.xmm[ins.reg] = int.from_bytes(out, 'little')
             elif op == 'inc':
                 r = (self.get(ins.rm, size) + 1) & m
                 self.zf = r == 0
