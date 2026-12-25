@@ -55,6 +55,27 @@ class FilterBaseAliasTest(unittest.TestCase):
         FILTER.filter_pass(obj, lambda *args: False)
         self.assertEqual(obj.scan_records, [(0, 7)])
 
+    def test_exact_key_preferred_over_wide_masked_key(self):
+        # Regression (murtapiah1980-ops): masking key bases and
+        # taking the first match let ((1<<64)+1, 0), filed first,
+        # shadow the exact (1, 0) element for a base-1 lookup.
+        wide = FILTER.Element(99, 8, 16, 24, 32)
+        for elements in (
+                {((1 << 64) + 1, 0): wide, (1, 0): element()},
+                {(1, 0): element(), ((1 << 64) + 1, 0): wide}):
+            obj = filter_obj(1, elements)
+            FILTER.filter_pass(obj, lambda *args: False)
+            self.assertEqual(obj.scan_records, [(0, 7)])
+
+    def test_ambiguous_wide_masked_keys_refused(self):
+        obj = filter_obj(1, {
+            ((1 << 64) + 1, 0): element(),
+            ((2 << 64) + 1, 0): FILTER.Element(99, 8, 16, 24, 32),
+        })
+        with self.assertRaises(ValueError):
+            FILTER.filter_pass(obj, lambda *args: False)
+        self.assertEqual(obj.scan_records, [])
+
     def test_numeric_alias_slot_base_refused(self):
         for alias in (True, 1.0, Decimal(1), Fraction(1), 1 + 0j):
             obj = filter_obj(alias, {(1, 0): element()})

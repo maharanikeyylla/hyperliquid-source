@@ -236,7 +236,14 @@ def filter_pass(obj, predicate):
             # The same aliasing from the mapping side: a reached
             # key spelled (True, 0) or (1.0, 0) must not answer a
             # lookup for base 1. Unreached keys stay unread.
+            # Masking integer key bases must not let a wide key
+            # ((1<<64)+1, 0) shadow the exact (1, 0) element the
+            # old dict lookup returned, whatever the dict order:
+            # prefer the exact key, and refuse when only distinct
+            # wide spellings mask onto the base (ambiguous).
             element = None
+            masked = None
+            ambiguous = False
             for key, candidate in obj.elements.items():
                 if type(key) is not tuple or len(key) != 2:
                     continue
@@ -252,6 +259,7 @@ def filter_pass(obj, predicate):
                         raise ValueError(
                             "element key base is not a qword pointer")
                     continue
+                exact = type(key_base) is int and key_base == base
                 if type(key_base) is int:
                     key_base &= MASK64
                 if type(base) is int:
@@ -262,9 +270,21 @@ def filter_pass(obj, predicate):
                     matched = key_base == base
                 else:
                     matched = False
-                if matched:
+                if matched and exact:
                     element = candidate
-                    break
+                elif matched and type(base) is int:
+                    if masked is not None and masked is not candidate:
+                        ambiguous = True
+                    elif masked is None:
+                        masked = candidate
+                elif matched:
+                    element = candidate
+            if element is None and ambiguous:
+                raise ValueError(
+                    "ambiguous masked element key for group %d "
+                    "index %d" % (i, r12))
+            if element is None:
+                element = masked
             if element is not None and type(element) is not Element:
                 # A duck/subclass element spells the raw qwords
                 # through attribute access the model never loaded.
